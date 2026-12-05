@@ -173,6 +173,8 @@ class RuntimeController private constructor(private val app: Context) : DshProce
         "tawcEngineEnabled" to tawcEngine().enabled,
         "tawcEngineAvailable" to (tawcEngineUnavailable() == null),
         "tawcEngineActive" to (process?.executionMode == "tawcroot"),
+        "rootEngineEnabled" to rootEngineOn(),
+        "rootEngineActive" to (process?.rooted == true),
         "tawcRecoveryAvailable" to (failure?.prootCompatibilityFailure == true && !currentModeSafe() &&
             tawcEngine().saved != true && tawcEngineUnavailable() == null),
         "currentExecutionMode" to process?.executionMode,
@@ -231,6 +233,42 @@ class RuntimeController private constructor(private val app: Context) : DshProce
         if (enabled) edit.putBoolean(K_DIRECT_ENGINE, false)
         edit.apply()
         emitStatus()
+    }
+
+    private fun rootEngineOn(): Boolean = prefs.getBoolean(K_ROOT_ENGINE, false)
+
+    /**
+     * Root launch of the local engine: opt-in, never on by default. Enabling asks the root
+     * manager for a grant right away, so a refused prompt fails the switch instead of the start.
+     * Turning it off hands the runtime back to this app's uid, because root owns what it wrote.
+     */
+    fun setRootEngine(enabled: Boolean, onDone: (Throwable?) -> Unit) {
+        worker.execute {
+            val error = try {
+                synchronized(this) {
+                    check(process == null && phase !in setOf(Phase.STARTING, Phase.RUNNING, Phase.STOPPING, Phase.INSTALLING) && !resetting) {
+                        "stop the engine before changing its launch method"
+                    }
+                    check(!enabled || RootShell.available()) { "rootNotGranted" }
+                    prefs.edit().putBoolean(K_ROOT_ENGINE, enabled).apply()
+                }
+                emitStatus()
+                if (!enabled) repairRootOwnership()
+                null
+            } catch (failure: Throwable) {
+                failure
+            }
+            onDone(error)
+        }
+    }
+
+    /** Root wrote the runtime as root; this app still has to update, reset and delete it. */
+    private fun repairRootOwnership() {
+        val runtime = runCatching { installer.rootfs }.getOrNull() ?: return
+        if (!runtime.exists()) return
+        if (!RootShell.chown(listOf(runtime.absolutePath), android.os.Process.myUid())) {
+            log("[dsh-app] could not hand root-owned runtime files back to this app; updates may need the root switch on", "system")
+        }
     }
 
     /** Selects a separate workspace index for the next launch; never opens either index here. */
@@ -681,7 +719,7 @@ class RuntimeController private constructor(private val app: Context) : DshProce
                 val direct = directEngine()
                 val tawc = tawcEngine()
                 p.start(env, if (storage) PhoneStorage.binds() else emptyList(), safe, phone, direct.requested, direct.failed, searchOverlay, authOverlay, speechOverlay,
-                    tawcEngine = tawc.saved == true, tawcFailed = tawc.failed) { actualDirect ->
+                    tawcEngine = tawc.saved == true, tawcFailed = tawc.failed, rootEngine = rootEngineOn() && !safe) { actualDirect ->
                     // SafeMode.prepare writes its own briefing; leave the original home untouched.
                     if (!safe) GuestSetup.writeAgentsMd(
                         installer.rootfs, storage, phone && PhoneControl.switchedOn(app), pendingVisualReplies, actualDirect,
@@ -1314,6 +1352,8 @@ class RuntimeController private constructor(private val app: Context) : DshProce
         /** Runtime version Direct failed to launch with (see [SafePolicy.directLaunchFailed]). */
         private const val K_DIRECT_FAILED = "directEngineFailedRuntime"
         private const val K_TAWC_ENGINE = "tawcEngine"
+        /** Root launch of the local engine; off unless the person turned it on. */
+        private const val K_ROOT_ENGINE = "rootEngine"
         /** Runtime version tawcroot failed to start DSH with. */
         private const val K_TAWC_FAILED = "tawcEngineFailedRuntime"
         private const val MAIN_FAILURE_LOG = "failure-normal.log"

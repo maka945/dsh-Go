@@ -1,0 +1,85 @@
+# Builds a side-installable arm64 APK for a personal build (no release signing,
+# no companion pack, no beta token). Mirrors tooling/build-apk.sh's own flow:
+# toolchain -> runtime -> APK. Exists because the local phone cannot build.
+name: Root APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [root-mode]
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    name: Build arm64 side APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # The hosted image ships Android SDK/NDK, .NET, Haskell and more than we
+      # need; the toolchain step installs its own copies into ~/dev.
+      - name: Free disk space
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+            /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/local/.ghcup || true
+          sudo apt-get clean
+          df -h /
+
+      - name: Install toolchain
+        run: bash tooling/setup-toolchain.sh
+
+      - name: Restore runtime download cache
+        id: runtime-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: runtime/.cache
+          key: runtime-downloads-v1-${{ hashFiles('runtime/build-runtime.sh', 'runtime/locks/**') }}
+          restore-keys: runtime-downloads-v1-
+
+      - name: Build arm64 runtime
+        run: bash runtime/build-runtime.sh arm64-v8a
+
+      - name: Save runtime download cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: runtime/.cache
+          key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
+
+      - name: Build side APK
+        run: |
+          set -euo pipefail
+          DSH_BETA_TOKEN_FILE= bash tooling/build-apk.sh -f arm64 --side --no-companion
+          df -h /
+
+      - name: Collect APK
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cp app/build/app/outputs/flutter-apk/*.apk out/
+          ls -lh out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dsh-go-root-arm64-side
+          path: out/*.apk
+          retention-days: 14
+
+      # Public download without signing in to GitHub; the workflow token can
+      # publish a release in the fork.
+      - name: Attach to a rolling prerelease
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release view root-build >/dev/null 2>&1 || \
+            gh release create root-build --prerelease --title "Root build" \
+              --notes "Personal build with root engine launch. Install next to DSH Go."
+          gh release upload root-build out/*.apk --clobber

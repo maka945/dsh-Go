@@ -209,6 +209,14 @@ class RuntimePlugin :
                     result.error("launch_method_unavailable", error.message, null)
                 }
             }
+            "setRootEngine" -> controller.setRootEngine(call.argument<Boolean>("enabled") == true) { error ->
+                if (error == null) result.success(null)
+                else result.error(
+                    if (error.message == "rootNotGranted") "root_not_granted" else "launch_method_unavailable",
+                    error.message,
+                    null,
+                )
+            }
             "failureLog" -> result.success(controller.failureLog())
             "batteryExempt" -> {
                 val pm = appContext.getSystemService(Context.POWER_SERVICE) as PowerManager

@@ -202,6 +202,8 @@ class RuntimeStatus {
     this.tawcEngineEnabled = false,
     this.tawcEngineAvailable = false,
     this.tawcEngineActive = false,
+    this.rootEngineEnabled = false,
+    this.rootEngineActive = false,
     this.tawcRecoveryAvailable = false,
     this.currentExecutionMode,
     this.launchSelectedMode,
@@ -282,6 +284,10 @@ class RuntimeStatus {
   final bool tawcEngineAvailable;
   final bool tawcEngineActive;
 
+  /// Root launch of the local engine: opt-in, Android only, off unless the person turned it on.
+  final bool rootEngineEnabled;
+  final bool rootEngineActive;
+
   /// Android can offer the opt-in launcher for the most recent PRoot failure.
   final bool tawcRecoveryAvailable;
 
@@ -312,6 +318,8 @@ class RuntimeStatus {
     'tawcEngineEnabled': tawcEngineEnabled,
     'tawcEngineAvailable': tawcEngineAvailable,
     'tawcEngineActive': tawcEngineActive,
+    'rootEngineEnabled': rootEngineEnabled,
+    'rootEngineActive': rootEngineActive,
     'currentExecutionMode': currentExecutionMode,
     'launchSelectedMode': launchSelectedMode,
     'launchSpawned': launchSpawned,
@@ -370,6 +378,8 @@ class RuntimeStatus {
     tawcEngineEnabled: map['tawcEngineEnabled'] == true,
     tawcEngineAvailable: map['tawcEngineAvailable'] == true,
     tawcEngineActive: map['tawcEngineActive'] == true,
+    rootEngineEnabled: map['rootEngineEnabled'] == true,
+    rootEngineActive: map['rootEngineActive'] == true,
     tawcRecoveryAvailable: map['tawcRecoveryAvailable'] == true,
     currentExecutionMode: map['currentExecutionMode'] as String?,
     launchSelectedMode: map['launchSelectedMode'] as String?,
@@ -697,6 +707,9 @@ class RuntimeBridge {
   /// Takes effect on the next start; native code rejects changes while active.
   Future<void> setDirectEngine(bool enabled) => _methods.invokeMethod<void>('setDirectEngine', {'enabled': enabled});
   Future<void> setTawcEngine(bool enabled) => _methods.invokeMethod<void>('setTawcEngine', {'enabled': enabled});
+
+  /// Root launch: enabling asks the root manager for a grant, so it can fail.
+  Future<void> setRootEngine(bool enabled) => _methods.invokeMethod<void>('setRootEngine', {'enabled': enabled});
 
   /// Output around the last failure, tokens masked.
   Future<List<String>> failureLog() async => (await _methods.invokeListMethod<String>('failureLog')) ?? const [];

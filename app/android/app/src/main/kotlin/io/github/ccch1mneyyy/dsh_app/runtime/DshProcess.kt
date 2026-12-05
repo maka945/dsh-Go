@@ -74,6 +74,13 @@ class DshProcess(
     var tawc: Boolean = false
         private set
 
+    /** This process was started through `su` ([RootShell]); fixed before it can be spawned. */
+    var rooted: Boolean = false
+        private set
+
+    /** Written by the root launch command; the only handle the app has on a root child. */
+    private var rootPidFile: File? = null
+
     val launchDiagnostics = LaunchDiagnostics()
     val executionMode: String? get() = launchDiagnostics.currentMode(process?.isAlive == true)
 
@@ -84,8 +91,10 @@ class DshProcess(
      * [binds] are extra proot `-b host:guest` mounts, inserted before the guest command.
      * [safe] boots the rescue profile instead of `web` (see [SafeMode.profileArg]).
      */
-    fun start(guestEnv: Map<String, String>, binds: List<String> = emptyList(), safe: Boolean = false, phone: Boolean = false, directEngine: Boolean = false, directFailed: Boolean = false, searchOverlay: Boolean = false, authOverlay: Boolean = false, speechOverlay: Boolean = false, tawcEngine: Boolean = false, tawcFailed: Boolean = false, onLaunchMethod: ((Boolean) -> Unit)? = null) {
+    fun start(guestEnv: Map<String, String>, binds: List<String> = emptyList(), safe: Boolean = false, phone: Boolean = false, directEngine: Boolean = false, directFailed: Boolean = false, searchOverlay: Boolean = false, authOverlay: Boolean = false, speechOverlay: Boolean = false, tawcEngine: Boolean = false, tawcFailed: Boolean = false, rootEngine: Boolean = false, onLaunchMethod: ((Boolean) -> Unit)? = null) {
         check(process == null) { "already started" }
+        // A rescue start stays unprivileged: it exists to get a working engine back.
+        rooted = rootEngine && !safe
         // tawcroot wins over Direct when both are on; like Direct it needs PRoot's fake hard links gone.
         val tawcWanted = tawcEngine && !safe
         val tawcMissing = if (tawcWanted) TawcrootLaunch.unavailable(context.applicationInfo.nativeLibraryDir, android.os.Build.VERSION.SDK_INT) else null
@@ -109,6 +118,7 @@ class DshProcess(
         if (!cleanup.complete) listener.onLog("[dsh-app] starting with incomplete process observation; no captured runtime identities remain", "system")
         val pidFile = File(rootfs, "tmp/dsh-web.pid")
         pidFile.delete() // also removes a stale/dangling symlink; never reuse a previous run's PID
+        File(rootfs, "tmp/dsh-root.pid").delete() // a previous root run's runtime PID, never reused
         check(!java.nio.file.Files.exists(pidFile.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) { "cannot remove stale runtime pid file" }
         port = pickPort()
         val tmp = File(context.cacheDir, "proot-tmp").apply { mkdirs() }
@@ -129,7 +139,13 @@ class DshProcess(
         val argv = ArrayList<String>()
         val sameBind = DirectLaunch.samePathBind(rootfs)
         val launchArgv = DirectLaunch.prootArguments(rootfs, manifest.launchArgv, direct)
-        val allBinds = binds.filterNot { expand(it) == sameBind }.distinct()
+        // Root's own filesystems: only ones this device actually has, or PRoot refuses the bind.
+        val rootBinds = if (rooted) {
+            listOf("/data", "/system", "/vendor", "/product")
+                .filter { File(it).exists() }
+                .map { "$it:$it" }
+        } else emptyList()
+        val allBinds = (binds + rootBinds).filterNot { expand(it) == sameBind }.distinct()
         // PRoot's Node resolves through glibc, which fails A with a refused AAAA (#152): add Direct's resolver.
         val effectiveGuestEnv = guestEnv + ("DSH_GO_RUNTIME_ROOT" to rootfs.canonicalPath) +
             listOfNotNull(if (direct) null else "NODE_OPTIONS" to DirectLaunch.prootNodeOptions(guestEnv["NODE_OPTIONS"]))
@@ -206,12 +222,30 @@ class DshProcess(
             env.clear()
             env.putAll(tawcPlan.environment)
         }
+        // Last, after every launcher rewrote the command: root wraps whatever actually runs.
+        if (rooted) {
+            val rootPid = File(rootfs, "tmp/dsh-root.pid")
+            rootPidFile = rootPid
+            val line = builder.command().joinToString(" ") { RootShell.quote(it) }
+            // `su -c` takes one shell command. The shell records its own PID — the runtime keeps it
+            // across `exec` — and leaves a watchdog: a root child must not outlive the app that
+            // started it, even when Android kills this process without a stop.
+            val watchdog = "( seen=0; while kill -0 ${AndroidProcess.myPid()} 2>/dev/null && kill -0 \$p 2>/dev/null; do seen=1; sleep 5; done; " +
+                "if [ \"\$seen\" = 1 ]; then kill -QUIT \$p 2>/dev/null; sleep 2; kill -KILL \$p 2>/dev/null; fi ) >/dev/null 2>&1 &"
+            builder.command(
+                listOf(
+                    RootShell.binary(),
+                    "-c",
+                    "p=\$\$; $watchdog echo \$p > ${RootShell.quote(rootPid.absolutePath)}; exec $line",
+                ),
+            )
+        }
 
         readyReported = false
         if (directFallbackReason == DirectLaunch.INCOMPATIBLE) listener.onLog("[dsh-app] direct fallback: proot hard-link backing files need compatible launch; user preference and data retained", "system")
         if (directFallbackReason == DirectLaunch.FAILED) listener.onLog("[dsh-app] direct fallback: direct launch failed before with this runtime; turn Direct on again to retry", "system")
         if (directFallbackReason == TawcrootLaunch.FAILED) listener.onLog("[dsh-app] tawcroot fallback: tawcroot failed to start before with this runtime; turn tawcroot on again to retry", "system")
-        listener.onLog("[dsh-app] launch method: ${if (tawc) "tawcroot" else if (direct) "direct-glibc" else "proot"}${if ((directEngine || tawcEngine) && safe) " (safe recovery)" else ""}", "system")
+        listener.onLog("[dsh-app] launch method: ${if (tawc) "tawcroot" else if (direct) "direct-glibc" else "proot"}${if ((directEngine || tawcEngine) && safe) " (safe recovery)" else ""}${if (rooted) " (root)" else ""}", "system")
         listener.onLog("[dsh-app] launching ${builder.command().joinToString(" ") { redact(it) }}", "system")
         // stop() came in while this was being prepared: don't launch at all.
         if (stopping) {
@@ -341,6 +375,7 @@ class DshProcess(
         val p = process ?: return
         stopper = thread(name = "dsh-stop", isDaemon = true) {
             try {
+                if (rooted) stopRootTree()
                 val node = if (p.isAlive) guestRecord() else null
                 val proot = if (direct || tawc) null else node?.let { child -> processSnapshot().records.firstOrNull { it.pid == child.parent && it.proot } }
                 if (node != null) signalOwned(node, OsConstants.SIGTERM)
@@ -365,6 +400,45 @@ class DshProcess(
         val deadline = System.nanoTime() + millis * 1_000_000L
         while (p.isAlive && System.nanoTime() < deadline) Thread.sleep(100)
         return !p.isAlive
+    }
+
+    /**
+     * A root child is not this app's uid, so [signalOwned] never touches it: stop it through the
+     * manager instead. DSH first, then the PRoot supervisor (which ignores SIGTERM).
+     */
+    private fun stopRootTree() {
+        val prootPid = rootPidFile?.let { file -> runCatching { file.readText().trim().toInt() }.getOrNull() }
+        val nodePid = runCatching { File(rootfs, "tmp/dsh-web.pid").readText().trim().toInt() }.getOrNull()
+        if (nodePid != null) RootShell.signal(nodePid, OsConstants.SIGTERM)
+        if (prootPid != null) {
+            waitGone(nodePid, 4_000)
+            RootShell.signal(prootPid, OsConstants.SIGQUIT)
+            if (!waitGone(prootPid, 2_000)) RootShell.signal(prootPid, OsConstants.SIGKILL)
+        }
+        runCatching { rootPidFile?.delete() }
+        handBackOwnership()
+    }
+
+    /**
+     * Root owns what the engine wrote. Hand back the parts this app also writes — its AGENTS
+     * file, diagnostics and the launch PID files — or a later start is locked out of them.
+     */
+    private fun handBackOwnership() {
+        val dirs = listOf(File(rootfs, "root/.dsh"), File(rootfs, "tmp"))
+            .filter { it.isDirectory }
+            .map { it.absolutePath }
+        if (dirs.isEmpty()) return
+        listener.onLog("[dsh-app] handing root-owned runtime files back to this app", "system")
+        RootShell.chown(dirs, AndroidProcess.myUid())
+    }
+
+    private fun waitGone(pid: Int?, millis: Long): Boolean {
+        if (pid == null) return true
+        val deadline = System.nanoTime() + millis * 1_000_000L
+        while (File("/proc/$pid").exists() && System.nanoTime() < deadline) {
+            runCatching { Thread.sleep(50) }.getOrElse { return true }
+        }
+        return !File("/proc/$pid").exists()
     }
 
     /** Guest `dsh web` identity, retained through the final pre-signal PID-reuse check. */
