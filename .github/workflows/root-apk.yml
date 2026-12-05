@@ -70,6 +70,9 @@ jobs:
           key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
 
       - name: Build side APK
+        env:
+          # Hosted runners ship NDK 27.3 and tawcroot pins 28.2; ship without it.
+          DSH_REQUIRE_TAWCROOT: '0'
         run: |
           set -euo pipefail
           DSH_BETA_TOKEN_FILE= bash tooling/build-apk.sh -f arm64 --side --no-companion

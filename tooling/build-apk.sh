@@ -205,7 +205,9 @@ fi
 # libtawcroot.so for the tawcroot launch method (the default where available), from the pinned tawc commit.
 # Release builds must carry it; other builds go on without it (the option shows unavailable).
 if ! python3 -I "$ROOT/runtime/tawcroot/build.py"; then
-  [[ $mode == release ]] && die "tawcroot: libtawcroot.so did not build"
+  # CI on a runner without the pinned NDK: a build without tawcroot still runs,
+  # it just loses the fast launcher.
+  [[ $mode == release && ${DSH_REQUIRE_TAWCROOT:-1} == 1 ]] && die "tawcroot: libtawcroot.so did not build"
   rm -rf "$ROOT/runtime/out-tawcroot" # never package an older build's library
   echo "build-apk: building without libtawcroot.so; the tawcroot launch option will be unavailable" >&2
 fi
