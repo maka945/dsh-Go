@@ -31,8 +31,24 @@ jobs:
           sudo apt-get clean
           df -h /
 
+      # setup-toolchain.sh defaults to China mirrors; on GitHub's runners those
+      # 522. Install the JDK here and push every download at upstream instead.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
       - name: Install toolchain
-        run: bash tooling/setup-toolchain.sh
+        env:
+          DSH_JDK_DIR: ${{ env.JAVA_HOME }}
+          FLUTTER_MIRROR: https://storage.googleapis.com
+          FLUTTER_STORAGE_BASE_URL: https://storage.googleapis.com
+          PUB_HOSTED_URL: https://pub.dev
+          DSH_SKIP_EMULATOR: '1'
+        run: |
+          set -euo pipefail
+          echo "DSH_JDK_DIR=${DSH_JDK_DIR:-unset}"
+          bash tooling/setup-toolchain.sh
 
       - name: Restore runtime download cache
         id: runtime-cache
