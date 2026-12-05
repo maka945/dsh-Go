@@ -40,14 +40,15 @@ jobs:
 
       - name: Install toolchain
         env:
-          DSH_JDK_DIR: ${{ env.JAVA_HOME }}
           FLUTTER_MIRROR: https://storage.googleapis.com
           FLUTTER_STORAGE_BASE_URL: https://storage.googleapis.com
           PUB_HOSTED_URL: https://pub.dev
           DSH_SKIP_EMULATOR: '1'
         run: |
           set -euo pipefail
-          echo "DSH_JDK_DIR=${DSH_JDK_DIR:-unset}"
+          # setup-java exports JAVA_HOME at runtime, so the env context cannot carry it.
+          export DSH_JDK_DIR="${JAVA_HOME:?setup-java did not set JAVA_HOME}"
+          echo "using JDK at $DSH_JDK_DIR"
           bash tooling/setup-toolchain.sh
 
       - name: Restore runtime download cache
